@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Ridepane Mirror</string>
+    <string name="accessibility_description">Allow touches on the paired Ridepane Mirror browser page to control this phone.</string>
+</resources>
