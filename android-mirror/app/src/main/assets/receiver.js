@@ -1,32 +1,12 @@
-'use strict';
+import { H26xPlayer } from '/h26x/js/player.js';
 
 const element = id => document.getElementById(id);
-const video = element('screen');
-let socket, muxer, polling, streamFormat, metricsSince, previousFrames, previousMs;
+const screen = element('screen');
+let socket, player, polling, format, startTime, touchStart;
+let incoming = 0, previousIncoming = 0, previousShown = 0, previousCheck = 0;
 let waitingForKey = true;
-let startupFrames = [];
-let touchStart;
+let queuedPackets = [];
 const status = message => { element('status').textContent = message; };
-
-function resetPlayer(format) {
-    if (streamFormat === format && muxer) return;
-    if (muxer) muxer.destroy();
-    streamFormat = format;
-    waitingForKey = true;
-    startupFrames = [];
-    previousMs = null;
-    previousFrames = null;
-    muxer = new JMuxer({
-        node: video, mode: 'video', fps: 30, flushingTime: 80,
-        onReady: () => {
-            const frames = startupFrames;
-            startupFrames = [];
-            for (const bytes of frames) feedFrame(bytes);
-        },
-        onUnsupportedCodec: () => fail('The browser cannot play this H.264 profile.'),
-        onError: () => fail('The browser stopped decoding H.264. Reconnect to try again.')
-    });
-}
 
 function fail(message) {
     clearInterval(polling);
@@ -35,13 +15,57 @@ function fail(message) {
         socket.close();
         socket = null;
     }
-    if (muxer) { muxer.destroy(); muxer = null; }
-    streamFormat = null;
-    startupFrames = [];
+    if (player) { player.destroy(); player = null; }
+    format = null;
+    queuedPackets = [];
+    startTime = null;
     element('viewer').style.display = 'none';
     element('pair').style.display = 'flex';
     element('connect').disabled = false;
     element('error').textContent = message;
+}
+
+async function preparePlayer(message) {
+    const nextFormat = [message.codec, message.width, message.height].join('/');
+    if (format === nextFormat && player) return;
+    format = nextFormat;
+    waitingForKey = true;
+    queuedPackets = [];
+    startTime = null;
+    if (player) player.destroy();
+    previousShown = 0;
+    screen.width = message.width;
+    screen.height = message.height;
+    try {
+        const current = new H26xPlayer(screen, {
+            codec: 'h264', worker: true, renderer: 'auto',
+            baseUrl: '/h26x/pkg/', workerUrl: '/h26x/js/worker.js',
+            maxBuffered: 6, fallbackFps: 30
+        });
+        player = current;
+        current.onerror = error => {
+            if (player === current) fail('Video decoder stopped: ' + error.message);
+        };
+        status('Starting browser decoder…');
+        await current.openStream({timeBase: 0.001});
+        if (player !== current) return;
+        current.play();
+        const packets = queuedPackets;
+        queuedPackets = [];
+        for (const packet of packets) feed(packet);
+        status('Playing');
+    } catch (error) {
+        fail('Cannot start browser decoder: ' + error.message);
+    }
+}
+
+function feed(bytes) {
+    if (!player || bytes.length <= 9 || (waitingForKey && bytes[0] !== 1)) return;
+    waitingForKey = false;
+    const timestamp = Number(new DataView(bytes.buffer, bytes.byteOffset).getBigUint64(1));
+    if (startTime === null) startTime = timestamp;
+    incoming++;
+    player.pushAccessUnit(bytes.subarray(9), Math.max(0, Math.round((timestamp - startTime) / 1000)));
 }
 
 function receive(event) {
@@ -50,46 +74,24 @@ function receive(event) {
         if (message.type === 'touch') {
             status(message.action + (message.accepted ? ' accepted' : ' rejected by Android'));
         } else if (message.type === 'config') {
-            if (!MediaSource.isTypeSupported('video/mp4; codecs="' + message.codec + '"')) {
-                fail('This browser cannot play ' + message.codec + '.');
-                return;
-            }
-            resetPlayer([message.codec, message.width, message.height].join('/'));
+            preparePlayer(message);
         }
         return;
     }
     const bytes = new Uint8Array(event.data);
-    if (!muxer || bytes.length <= 9) return;
-    if (!muxer.mseReady) {
-        if (bytes[0] === 1 || startupFrames.length >= 8) startupFrames = [];
-        if (bytes[0] === 1 || startupFrames.length) startupFrames.push(bytes);
+    if (!player || bytes.length <= 9) return;
+    if (player.state === 'idle') {
+        if (bytes[0] === 1) queuedPackets = [];
+        if (bytes[0] === 1 || queuedPackets.length) queuedPackets.push(bytes);
+        if (queuedPackets.length > 60) queuedPackets = [];
         return;
     }
-    feedFrame(bytes);
-}
-
-function feedFrame(bytes) {
-    if (waitingForKey && bytes[0] !== 1) return;
-    waitingForKey = false;
-    const ms = Math.round(Number(new DataView(bytes.buffer).getBigUint64(1)) / 1000);
-    const duration = previousMs === null ? 33 : Math.max(1, Math.min(250, ms - previousMs));
-    previousMs = ms;
-    // Each packet is one complete access unit. Terminate the final NAL for the streaming parser.
-    const unit = new Uint8Array(bytes.length - 9 + 3);
-    unit.set(bytes.subarray(9));
-    unit[unit.length - 1] = 1;
-    muxer.feed({video: unit, duration});
-    const buffer = video.buffered;
-    if (!video.paused && !video.seeking && buffer.length) {
-        const end = buffer.end(buffer.length - 1);
-        if (end - video.currentTime > 0.8) video.currentTime = Math.max(0, end - 0.18);
-    }
+    feed(bytes);
 }
 
 async function connect() {
     const pin = element('pin').value.trim();
     if (!/^\d{6}$/.test(pin)) { element('error').textContent = 'Enter the six digits on the phone.'; return; }
-    if (!window.MediaSource) { fail('This browser does not support Media Source video playback.'); return; }
     element('connect').disabled = true;
     const statusUrl = '/status?pin=' + pin;
     try {
@@ -105,25 +107,24 @@ async function connect() {
             element('pair').style.display = 'none';
             element('viewer').style.display = 'flex';
             status('Waiting for phone video…');
-            let pending = false;
-            previousFrames = null;
-            element('meter').textContent = 'Measuring H.264 playback…';
+            previousCheck = performance.now();
+            previousIncoming = incoming;
+            previousShown = 0;
             polling = setInterval(async () => {
-                if (pending) return;
-                pending = true;
                 try {
                     const report = await (await fetch(statusUrl, {cache: 'no-store'})).json();
                     const now = performance.now();
-                    const quality = video.getVideoPlaybackQuality?.();
-                    const frames = quality && quality.totalVideoFrames - quality.droppedVideoFrames;
-                    const fps = previousFrames != null && frames >= previousFrames
-                        ? Math.round((frames - previousFrames) * 1000 / (now - metricsSince)) : null;
-                    element('meter').textContent = 'H.264 · Phone ' + report.fps + ' fps · Screen ' +
-                        (fps ?? '…') + ' fps' + (video.videoWidth ? ' · ' + video.videoWidth + '×' + video.videoHeight : '');
-                    previousFrames = frames;
-                    metricsSince = now;
-                } catch { /* Socket reports disconnection separately. */ }
-                finally { pending = false; }
+                    const shown = player?.stats.framesShown ?? 0;
+                    const duration = (now - previousCheck) / 1000;
+                    const receivedFps = Math.round((incoming - previousIncoming) / duration);
+                    const shownFps = Math.round((shown - previousShown) / duration);
+                    element('meter').textContent = 'H.264 · Phone ' + report.fps +
+                        ' fps · Received ' + receivedFps + ' fps · Screen ' + shownFps +
+                        ' fps · Dropped ' + (player?.stats.framesDropped ?? 0);
+                    previousIncoming = incoming;
+                    previousShown = shown;
+                    previousCheck = now;
+                } catch { /* The socket handles connection loss. */ }
             }, 1000);
         };
     } catch (error) { fail(error.message); }
@@ -134,28 +135,24 @@ function command(action, first, last, duration) {
     socket.send(JSON.stringify({action, x1:first?.x, y1:first?.y, x2:last?.x, y2:last?.y, duration}));
 }
 function point(event) {
-    const box = video.getBoundingClientRect();
+    const box = screen.getBoundingClientRect();
     const clamp = value => Math.max(0, Math.min(1, value));
     return {x:clamp((event.clientX - box.left) / box.width), y:clamp((event.clientY - box.top) / box.height)};
 }
-video.onpointerdown = event => {
+screen.onpointerdown = event => {
     if (!event.isPrimary) return;
-    video.setPointerCapture(event.pointerId);
+    screen.setPointerCapture(event.pointerId);
     touchStart = {point:point(event), px:event.clientX, py:event.clientY, time:performance.now()};
 };
-video.onpointerup = event => {
+screen.onpointerup = event => {
     if (!touchStart || !event.isPrimary) return;
     const tap = Math.hypot(event.clientX - touchStart.px, event.clientY - touchStart.py) < 10;
     command(tap ? 'tap' : 'swipe', touchStart.point, point(event), Math.round(performance.now() - touchStart.time));
     touchStart = null;
 };
-video.onpointercancel = () => { touchStart = null; };
-video.onplaying = () => { element('play').hidden = true; status('Playing'); };
-video.onpause = () => { element('play').hidden = false; status('Playback paused'); };
-video.onloadeddata = () => { element('play').hidden = !video.paused; };
+screen.onpointercancel = () => { touchStart = null; };
 element('connect').onclick = connect;
 element('pin').onkeydown = event => { if (event.key === 'Enter' && !element('connect').disabled) connect(); };
-element('play').onclick = () => video.play().catch(() => status('Playback unavailable. Try again in Park.'));
 element('back').onclick = () => command('back');
 element('home').onclick = () => command('home');
 element('fullscreen').onclick = () => document.documentElement.requestFullscreen?.();

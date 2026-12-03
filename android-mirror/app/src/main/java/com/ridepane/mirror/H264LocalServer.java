@@ -120,9 +120,10 @@ final class H264LocalServer implements AutoCloseable {
                 try (InputStream asset = context.getAssets().open("mirror-h264.html")) {
                     response(out, 200, "text/html; charset=utf-8", readAll(asset));
                 }
-            } else if ("/jmuxer.min.js".equals(route) || "/receiver.js".equals(route)) {
+            } else if ("/receiver.js".equals(route) || (route.startsWith("/h26x/")
+                    && !route.contains("..") && !route.endsWith("/"))) {
                 try (InputStream asset = context.getAssets().open(route.substring(1))) {
-                    response(out, 200, "text/javascript", readAll(asset));
+                    response(out, 200, route.endsWith(".wasm") ? "application/wasm" : "text/javascript", readAll(asset));
                 }
             } else if ("/icon.png".equals(route)) {
                 try (InputStream asset = context.getAssets().open("icon.png")) {

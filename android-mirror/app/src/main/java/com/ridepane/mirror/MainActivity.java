@@ -57,7 +57,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams iconSize = new LinearLayout.LayoutParams(dp(88), dp(88));
         iconSize.gravity = Gravity.CENTER_HORIZONTAL;
         page.addView(logo, iconSize);
-        addText(page, "Ridepane Mirror · 0.2.1", 28, Color.WHITE, 22);
+        addText(page, "Ridepane Mirror · 0.2.2", 28, Color.WHITE, 22);
         addText(page, "Share this Android screen directly with your Tesla browser over the phone hotspot.", 16, 0xffc2d6d8, 18);
         status = addText(page, "Preparing…", 16, 0xff79e6d3, 22);
         touchStatus = addText(page, "Checking touch control…", 16, 0xffffd795, 12);
