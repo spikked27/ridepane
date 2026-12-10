@@ -1,5 +1,12 @@
 # Ridepane
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="public/brand/ridepane-dark.svg">
+  <img src="public/brand/ridepane-light.svg" alt="Ridepane logo" width="252">
+</picture>
+
+[Unraid setup](#unraid-setup) · [In-car checks](#in-car-checks) · [Phone pairing](#phone-pairing)
+
 Ridepane is a private passenger media page for a Tesla browser. One Docker container runs the Ridepane app and a remote Chromium browser for the real Plex and YouTube websites. **Full Plex** opens the familiar Plex Web interface, including Home, Continue Watching, search, collections, and its player. The original Plex quick-play library and YouTube link player remain available as fallback options. Quick play converts video to MPEG-1 on a canvas, with 320 kbps stereo MP3 by default and an optional 384 kbps stereo MP2 sync test.
 
 The driver must not watch or operate the page while driving. Tesla officially supports in-motion passenger video on equipped rear touchscreens; front-screen canvas playback is an unofficial workaround and may stop working after a Tesla update.
